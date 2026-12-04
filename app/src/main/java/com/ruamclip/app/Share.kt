@@ -54,23 +54,76 @@ object Share {
         )
     }
 
-    /** บันทึกลงแกลเลอรี (โฟลเดอร์ Movies/RuamClip) เฉพาะตอนกดเอง ไม่ให้แกลเลอรีรก */
-    fun saveToGallery(ctx: Context, j: Job): Boolean {
-        val src = File(j.output ?: return false)
-        if (!src.exists()) return false
+    /** บันทึกลงแกลเลอรี (โฟลเดอร์ Movies/RuamClip) ตั้งชื่อไฟล์ตามชื่อสินค้า */
+    fun saveToGallery(ctx: Context, j: Job): Uri? {
+        val src = File(j.output ?: return null)
+        if (!src.exists()) return null
+        val safe = j.title.replace(Regex("[\\\\/:*?\"<>|\\n]"), " ").trim().take(40).ifBlank { "clip" }
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "ruamclip_${j.id.take(8)}.mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, "${safe}_${j.id.take(4)}.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/RuamClip")
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         val resolver = ctx.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-        resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
-        values.clear()
-        values.put(MediaStore.Video.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return true
+        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            null
+        }
+    }
+
+    fun deleteGallery(ctx: Context, uri: String) {
+        try {
+            ctx.contentResolver.delete(Uri.parse(uri), null, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun galleryExists(ctx: Context, uri: String): Boolean = try {
+        ctx.contentResolver.query(Uri.parse(uri), arrayOf(MediaStore.Video.Media._ID), null, null, null)
+            ?.use { it.count > 0 } ?: false
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Shopee ไม่รับคลิปที่แชร์มาจากแอปอื่น จึงทำแบบนี้แทน:
+     * บันทึกลงแกลเลอรีชั่วคราว → คัดลอกแคปชั่น → เปิดแอป Shopee ให้เลือกคลิปล่าสุดเอง
+     * พอกด "โพสต์แล้ว" สำเนาในแกลเลอรีจะถูกลบ
+     */
+    fun toShopee(ctx: Context, j: Job) {
+        var uri = j.galleryUri?.takeIf { galleryExists(ctx, it) }
+        if (uri == null) {
+            uri = saveToGallery(ctx, j)?.toString()
+            if (uri == null) {
+                Toast.makeText(ctx, "บันทึกคลิปไม่สำเร็จ", Toast.LENGTH_SHORT).show()
+                return
+            }
+            Repo.update(j.id) { it.copy(galleryUri = uri) }
+        }
+        copy(ctx, j, toast = false)
+        val launch = ctx.packageManager.getLaunchIntentForPackage(SHOPEE_TH)
+        if (launch == null) {
+            Toast.makeText(ctx, "บันทึกคลิปแล้ว แต่ไม่พบแอป Shopee ในเครื่อง", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(
+            ctx, "บันทึกคลิปลงแกลเลอรี + คัดลอกแคปชั่นแล้ว\nใน Shopee เลือกคลิปล่าสุดได้เลย", Toast.LENGTH_LONG
+        ).show()
+        ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** ทำเครื่องหมายโพสต์แล้ว/ยังไม่โพสต์ และลบสำเนาชั่วคราวในแกลเลอรี */
+    fun setPosted(ctx: Context, j: Job, posted: Boolean) {
+        if (posted) j.galleryUri?.let { deleteGallery(ctx, it) }
+        Repo.update(j.id) { it.copy(posted = posted, galleryUri = if (posted) null else it.galleryUri) }
     }
 }
 

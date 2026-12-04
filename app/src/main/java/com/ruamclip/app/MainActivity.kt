@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Repo.init(this)
+        Repo.onDeleteGallery = { Share.deleteGallery(applicationContext, it) }
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -577,7 +578,7 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
                 Text("แตะวิดีโอเพื่อเล่น/หยุด", color = Muted, fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = {
-                    val ok = Share.saveToGallery(ctx, j)
+                    val ok = Share.saveToGallery(ctx, j) != null
                     Toast.makeText(ctx, if (ok) "บันทึกลง Movies/RuamClip แล้ว" else "บันทึกไม่สำเร็จ", Toast.LENGTH_SHORT).show()
                 }, modifier = Modifier.fillMaxWidth()) { Text("บันทึกลงเครื่อง") }
             }
@@ -638,13 +639,13 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
                 modifier = Modifier.weight(1f).height(48.dp),
             ) { Text("แชร์ไป TikTok") }
             Button(
-                onClick = { Share.share(ctx, j, listOf(Share.SHOPEE_TH)) },
+                onClick = { Share.toShopee(ctx, j) },
                 modifier = Modifier.weight(1f).height(48.dp),
             ) { Text("แชร์ไป Shopee") }
         }
         TextButton(onClick = { Share.share(ctx, j) }, modifier = Modifier.fillMaxWidth()) { Text("แชร์ไปแอปอื่น") }
         TextButton(
-            onClick = { Repo.update(j.id) { it.copy(posted = !it.posted) } },
+            onClick = { Share.setPosted(ctx, j, !j.posted) },
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (j.posted) "ย้ายกลับไป \"รอโพสต์\"" else "✓ ทำเครื่องหมายว่าโพสต์แล้ว", color = Good) }
         TextButton(
