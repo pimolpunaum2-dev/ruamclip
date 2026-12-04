@@ -96,17 +96,26 @@ object Share {
     /**
      * Shopee ไม่รับคลิปที่แชร์มาจากแอปอื่น จึงทำแบบนี้แทน:
      * บันทึกลงแกลเลอรีชั่วคราว → คัดลอกแคปชั่น → เปิดแอป Shopee ให้เลือกคลิปล่าสุดเอง
-     * พอกด "โพสต์แล้ว" สำเนาในแกลเลอรีจะถูกลบ
      */
+    /** บันทึกลงแกลเลอรีครั้งเดียว (ถ้าเคยบันทึกแล้วและยังอยู่ จะไม่บันทึกซ้ำ) */
+    fun ensureInGallery(ctx: Context, j: Job): Boolean {
+        val cur = Repo.get(j.id)?.galleryUri
+        if (cur != null && galleryExists(ctx, cur)) return true
+        val uri = saveToGallery(ctx, j)?.toString() ?: return false
+        Repo.update(j.id) { it.copy(galleryUri = uri) }
+        return true
+    }
+
+    /** แชร์ไป TikTok และบันทึกลงแกลเลอรีอัตโนมัติ (ไว้อัปขึ้น Shopee ต่อ) */
+    fun toTikTok(ctx: Context, j: Job) {
+        if (!ensureInGallery(ctx, j)) Toast.makeText(ctx, "บันทึกลงเครื่องไม่สำเร็จ", Toast.LENGTH_SHORT).show()
+        share(ctx, j, listOf(TIKTOK_TH, TIKTOK))
+    }
+
     fun toShopee(ctx: Context, j: Job) {
-        var uri = j.galleryUri?.takeIf { galleryExists(ctx, it) }
-        if (uri == null) {
-            uri = saveToGallery(ctx, j)?.toString()
-            if (uri == null) {
-                Toast.makeText(ctx, "บันทึกคลิปไม่สำเร็จ", Toast.LENGTH_SHORT).show()
-                return
-            }
-            Repo.update(j.id) { it.copy(galleryUri = uri) }
+        if (!ensureInGallery(ctx, j)) {
+            Toast.makeText(ctx, "บันทึกคลิปไม่สำเร็จ", Toast.LENGTH_SHORT).show()
+            return
         }
         copy(ctx, j, toast = false)
         val launch = ctx.packageManager.getLaunchIntentForPackage(SHOPEE_TH)
@@ -120,10 +129,9 @@ object Share {
         ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** ทำเครื่องหมายโพสต์แล้ว/ยังไม่โพสต์ และลบสำเนาชั่วคราวในแกลเลอรี */
+    /** ทำเครื่องหมายโพสต์แล้ว (ไฟล์ในแกลเลอรีไม่ถูกลบ ผู้ใช้ลบเอง) */
     fun setPosted(ctx: Context, j: Job, posted: Boolean) {
-        if (posted) j.galleryUri?.let { deleteGallery(ctx, it) }
-        Repo.update(j.id) { it.copy(posted = posted, galleryUri = if (posted) null else it.galleryUri) }
+        Repo.update(j.id) { it.copy(posted = posted) }
     }
 }
 

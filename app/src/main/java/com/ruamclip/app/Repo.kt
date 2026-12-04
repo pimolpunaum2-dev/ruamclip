@@ -37,7 +37,7 @@ data class Job(
     val hashtags: List<String> = emptyList(),
     val posted: Boolean = false,
     val error: String? = null,
-    val galleryUri: String? = null, // สำเนาชั่วคราวในแกลเลอรี (สำหรับ Shopee) ลบเมื่อโพสต์แล้ว
+    val galleryUri: String? = null, // ไฟล์ที่บันทึกลงแกลเลอรีแล้ว (กันบันทึกซ้ำ)
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     fun toJson(): JSONObject = JSONObject()
@@ -142,14 +142,10 @@ object Repo {
         get(id)?.let { j ->
             j.scenes.forEach { File(it).delete() }
             j.output?.let { File(it).delete() }
-            j.galleryUri?.let { onDeleteGallery?.invoke(it) }
         }
         _jobs.value = _jobs.value.filterNot { it.id == id }
         save()
     }
-
-    /** ตั้งจาก Share เพื่อลบสำเนาในแกลเลอรี */
-    var onDeleteGallery: ((String) -> Unit)? = null
 
     fun nextNumber() = _jobs.value.size + 1
 }

@@ -24,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,7 +127,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Repo.init(this)
-        Repo.onDeleteGallery = { Share.deleteGallery(applicationContext, it) }
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -271,14 +271,17 @@ fun PickScreen(onStarted: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("ซีนต่อ 1 คลิป", color = Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                listOf(2, 3, 4).forEach { n ->
+            Text("ซีนต่อ 1 คลิป", color = Muted, fontSize = 14.sp)
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                (2..10).forEach { n ->
                     FilterChip(
                         selected = perClip == n,
                         onClick = { perClip = n; Prefs.set(ctx, "scenes", n); Draft.hints.clear() },
                         label = { Text("$n") },
-                        modifier = Modifier.padding(start = 6.dp),
+                        modifier = Modifier.padding(end = 6.dp),
                     )
                 }
             }
@@ -322,11 +325,22 @@ fun PickScreen(onStarted: () -> Unit) {
                                     Draft.hints.clear()
                                 }) { Text("ลบ", color = Muted) }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 g.forEachIndexed { si, u ->
-                                    Thumb(u.toString(), Modifier.width(60.dp).height(96.dp), "ซีน ${si + 1}")
+                                    // แตะซีน = เลื่อนไปไว้ก่อนหน้า 1 ตำแหน่ง
+                                    Thumb(u.toString(), Modifier.width(60.dp).height(96.dp), "ซีน ${si + 1}",
+                                        onClick = if (si == 0) null else ({
+                                            val a = gi * perClip + si
+                                            val tmp = Draft.uris[a - 1]
+                                            Draft.uris[a - 1] = Draft.uris[a]
+                                            Draft.uris[a] = tmp
+                                        }))
                                 }
-                                Spacer(Modifier.weight(1f))
+                                Spacer(Modifier.width(4.dp))
                                 if (g.size > 1) OutlinedButton(onClick = {
                                     // หมุนลำดับซีน: ซีนแรกไปไว้ท้าย
                                     val start = gi * perClip
@@ -338,6 +352,7 @@ fun PickScreen(onStarted: () -> Unit) {
                                 value = Draft.hints[gi] ?: "",
                                 onValueChange = { Draft.hints[gi] = it },
                                 label = { Text("สินค้า / จุดขาย (ไม่ใส่ก็ได้)") },
+                                supportingText = if (g.size > 2) ({ Text("แตะรูปซีนเพื่อเลื่อนไปข้างหน้า") }) else null,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -578,7 +593,7 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
                 Text("แตะวิดีโอเพื่อเล่น/หยุด", color = Muted, fontSize = 12.sp)
                 Spacer(Modifier.weight(1f))
                 OutlinedButton(onClick = {
-                    val ok = Share.saveToGallery(ctx, j) != null
+                    val ok = Share.ensureInGallery(ctx, j)
                     Toast.makeText(ctx, if (ok) "บันทึกลง Movies/RuamClip แล้ว" else "บันทึกไม่สำเร็จ", Toast.LENGTH_SHORT).show()
                 }, modifier = Modifier.fillMaxWidth()) { Text("บันทึกลงเครื่อง") }
             }
@@ -634,7 +649,7 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
-                onClick = { Share.share(ctx, j, listOf(Share.TIKTOK_TH, Share.TIKTOK)) },
+                onClick = { Share.toTikTok(ctx, j) },
                 colors = ButtonDefaults.buttonColors(containerColor = Ink),
                 modifier = Modifier.weight(1f).height(48.dp),
             ) { Text("แชร์ไป TikTok") }
