@@ -35,21 +35,22 @@ object Captioner {
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
 
-        val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-            .openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        conn.setRequestProperty("x-goog-api-key", key)
-        conn.connectTimeout = 30_000
-        conn.readTimeout = 120_000
-        conn.doOutput = true
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.use { it.readText() } ?: ""
-        conn.disconnect()
-        if (code !in 200..299) throw Exception(friendlyError(code, text, model))
+        // ลองใหม่อัตโนมัติเมื่อเซิร์ฟเวอร์ Google ไม่ว่าง (503/500/429) แล้วสลับไปรุ่นเบาถ้ายังไม่ได้
+        val models = listOf(model, FALLBACK_MODEL).distinct()
+        var text = ""
+        var lastCode = 0
+        var lastBody = ""
+        var lastModel = model
+        outer@ for (m in models) {
+            for (attempt in 0 until 3) {
+                val (code, resp) = call(m, key, body)
+                lastCode = code; lastBody = resp; lastModel = m
+                if (code in 200..299) { text = resp; break@outer }
+                if (code !in RETRY_CODES) break@outer
+                kotlinx.coroutines.delay(listOf(2_000L, 5_000L, 10_000L)[attempt])
+            }
+        }
+        if (text.isEmpty()) throw Exception(friendlyError(lastCode, lastBody, lastModel))
 
         val outParts = JSONObject(text).getJSONArray("candidates").getJSONObject(0)
             .getJSONObject("content").getJSONArray("parts")
@@ -59,6 +60,30 @@ object Captioner {
             if (!p.optBoolean("thought")) sb.append(p.optString("text"))
         }
         parse(ctx, sb.toString())
+    }
+
+    private const val FALLBACK_MODEL = "gemini-flash-lite-latest"
+    private val RETRY_CODES = setOf(429, 500, 502, 503, 504)
+
+    private fun call(model: String, key: String, body: JSONObject): Pair<Int, String> {
+        return try {
+            val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("x-goog-api-key", key)
+            conn.connectTimeout = 30_000
+            conn.readTimeout = 120_000
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            code to text
+        } catch (e: java.io.IOException) {
+            503 to "network: ${e.message}" // เน็ตหลุด ให้ลองใหม่เหมือนเซิร์ฟเวอร์ไม่ว่าง
+        }
     }
 
     private fun prompt(ctx: Context, hint: String): String {
@@ -100,6 +125,8 @@ object Captioner {
 
     private fun friendlyError(code: Int, body: String, model: String): String = when {
         code == 429 -> "โควตา Gemini ฟรีเต็มชั่วคราว รอสักพักแล้วกดเขียนใหม่"
+        code in 500..504 && body.startsWith("network") -> "เน็ตหลุด ลองกดเขียนใหม่"
+        code in 500..504 -> "เซิร์ฟเวอร์ Gemini ไม่ว่าง (ลองแล้วหลายรอบ) รอสักครู่แล้วกดเขียนใหม่"
         code == 404 -> "ไม่พบโมเดล \"$model\" ลองเปลี่ยนชื่อโมเดลในหน้าตั้งค่า"
         code == 400 && body.contains("API key", ignoreCase = true) -> "API key ไม่ถูกต้อง เช็กในหน้าตั้งค่า"
         code == 403 -> "API key ใช้ไม่ได้ (403) เช็กในหน้าตั้งค่า"
