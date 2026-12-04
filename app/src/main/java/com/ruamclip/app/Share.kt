@@ -19,24 +19,31 @@ object Share {
     const val TIKTOK_TH = "com.ss.android.ugc.trill"
     const val TIKTOK = "com.zhiliaoapp.musically"
     const val SHOPEE_TH = "com.shopee.th"
+    const val YOUTUBE = "com.google.android.youtube"
 
     fun fullText(j: Job) = (j.caption + "\n\n" + j.hashtags.joinToString(" ")).trim()
 
-    fun copy(ctx: Context, j: Job, toast: Boolean = true) {
+    /** แคปชั่นสำหรับ Facebook / YouTube: มีลิงก์ Shopee ด้วย */
+    fun fbText(j: Job): String {
+        val link = if (j.shopeeLink.isNotBlank()) "\n\n🛒 พิกัดสินค้า: ${j.shopeeLink.trim()}" else ""
+        return (j.caption + link + "\n\n" + j.hashtags.joinToString(" ")).trim()
+    }
+
+    fun copy(ctx: Context, j: Job, toast: Boolean = true, withLink: Boolean = false) {
         val cm = ctx.getSystemService(ClipboardManager::class.java)
-        cm.setPrimaryClip(ClipData.newPlainText("caption", fullText(j)))
+        cm.setPrimaryClip(ClipData.newPlainText("caption", if (withLink) fbText(j) else fullText(j)))
         if (toast) Toast.makeText(ctx, "คัดลอกแคปชั่นแล้ว", Toast.LENGTH_SHORT).show()
     }
 
     /** แชร์คลิปไปแอปที่ระบุ (คัดลอกแคปชั่นให้ด้วย จะได้วางในแอปปลายทางได้เลย) */
-    fun share(ctx: Context, j: Job, packages: List<String> = emptyList()) {
+    fun share(ctx: Context, j: Job, packages: List<String> = emptyList(), withLink: Boolean = false) {
         val path = j.output ?: return
-        copy(ctx, j, toast = false)
+        copy(ctx, j, toast = false, withLink = withLink)
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", File(path))
         val base = Intent(Intent.ACTION_SEND).apply {
             type = "video/mp4"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TEXT, fullText(j))
+            putExtra(Intent.EXTRA_TEXT, if (withLink) fbText(j) else fullText(j))
             clipData = ClipData.newRawUri("clip", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -112,6 +119,8 @@ object Share {
         share(ctx, j, listOf(TIKTOK_TH, TIKTOK))
     }
 
+    fun toYouTube(ctx: Context, j: Job) = share(ctx, j, listOf(YOUTUBE), withLink = true)
+
     fun toShopee(ctx: Context, j: Job) {
         if (!ensureInGallery(ctx, j)) {
             Toast.makeText(ctx, "บันทึกคลิปไม่สำเร็จ", Toast.LENGTH_SHORT).show()
@@ -143,7 +152,7 @@ object Thumbs {
         cache.get(src)?.let { return it }
         val r = MediaMetadataRetriever()
         return try {
-            if (src.startsWith("content:")) r.setDataSource(ctx, Uri.parse(src)) else r.setDataSource(src)
+            setSource(ctx, r, src)
             val b = r.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?.let { Captioner.scaleDown(it, 360) }
             if (b != null) cache.put(src, b)
@@ -155,10 +164,18 @@ object Thumbs {
         }
     }
 
+    private fun setSource(ctx: Context, r: MediaMetadataRetriever, src: String) {
+        when {
+            src.startsWith("content:") -> r.setDataSource(ctx, Uri.parse(src))
+            src.startsWith("file:") -> r.setDataSource(Uri.parse(src).path)
+            else -> r.setDataSource(src)
+        }
+    }
+
     fun durationSec(ctx: Context, src: String): Int {
         val r = MediaMetadataRetriever()
         return try {
-            if (src.startsWith("content:")) r.setDataSource(ctx, Uri.parse(src)) else r.setDataSource(src)
+            setSource(ctx, r, src)
             ((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000).toInt()
         } catch (_: Exception) {
             0

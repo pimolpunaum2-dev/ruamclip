@@ -30,17 +30,30 @@ import kotlin.coroutines.resumeWithException
  */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 object Merger {
-    suspend fun merge(ctx: Context, scenes: List<String>, out: File, onProgress: (Float) -> Unit) {
+    /** trimSilenceMs > 0 = ตัดช่วงเงียบที่ยาวกว่าค่านี้ (มิลลิวินาที) */
+    suspend fun merge(ctx: Context, scenes: List<String>, out: File, trimSilenceMs: Long, onProgress: (Float) -> Unit) {
         out.delete()
+        val ranges: List<List<Pair<Long, Long>>?> = withContext(Dispatchers.IO) {
+            scenes.map { if (trimSilenceMs > 0) Silence.keepRanges(it, trimSilenceMs) else null }
+        }
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Unit> { cont ->
                 val videoEffects: List<Effect> = listOf(
                     Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT)
                 )
-                val items = scenes.map { path ->
-                    EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(path))))
-                        .setEffects(Effects(listOf(), videoEffects))
-                        .build()
+                val items = scenes.flatMapIndexed { idx, path ->
+                    val uri = Uri.fromFile(File(path))
+                    val keep = ranges[idx]
+                    val mediaItems = if (keep == null) listOf(MediaItem.fromUri(uri)) else keep.map { (s, e) ->
+                        MediaItem.Builder().setUri(uri)
+                            .setClippingConfiguration(
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionMs(s).setEndPositionMs(e).build()
+                            ).build()
+                    }
+                    mediaItems.map { mi ->
+                        EditedMediaItem.Builder(mi).setEffects(Effects(listOf(), videoEffects)).build()
+                    }
                 }
                 val composition = Composition.Builder(listOf(EditedMediaItemSequence(items)))
                     .experimentalSetForceAudioTrack(true) // กันพังกรณีบางซีนไม่มีเสียง

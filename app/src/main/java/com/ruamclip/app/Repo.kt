@@ -37,7 +37,9 @@ data class Job(
     val hashtags: List<String> = emptyList(),
     val posted: Boolean = false,
     val error: String? = null,
-    val galleryUri: String? = null, // ไฟล์ที่บันทึกลงแกลเลอรีแล้ว (กันบันทึกซ้ำ)
+    val galleryUri: String? = null,
+    val shopeeLink: String = "",
+    val fbPosts: Map<String, String> = emptyMap(), // pageId -> สถานะ // ไฟล์ที่บันทึกลงแกลเลอรีแล้ว (กันบันทึกซ้ำ)
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     fun toJson(): JSONObject = JSONObject()
@@ -48,6 +50,8 @@ data class Job(
         .put("caption", caption).put("hashtags", JSONArray(hashtags))
         .put("posted", posted).put("error", error ?: JSONObject.NULL)
         .put("galleryUri", galleryUri ?: JSONObject.NULL)
+        .put("shopeeLink", shopeeLink)
+        .put("fbPosts", JSONObject(fbPosts as Map<*, *>))
         .put("createdAt", createdAt)
 
     companion object {
@@ -65,6 +69,9 @@ data class Job(
             posted = o.optBoolean("posted"),
             error = if (o.isNull("error")) null else o.optString("error"),
             galleryUri = if (o.isNull("galleryUri")) null else o.optString("galleryUri"),
+            shopeeLink = o.optString("shopeeLink"),
+            fbPosts = o.optJSONObject("fbPosts")?.let { m -> m.keys().asSequence().associateWith { m.optString(it) } }
+                ?: emptyMap(),
             createdAt = o.optLong("createdAt"),
         )
     }
@@ -161,6 +168,12 @@ object Prefs {
     fun fixedTags(ctx: Context) = sp(ctx).getString("fixedTags", "") ?: ""
     fun tagCount(ctx: Context) = sp(ctx).getInt("tagCount", 5)
     fun scenesPerClip(ctx: Context) = sp(ctx).getInt("scenes", 2)
+    fun trimSilence(ctx: Context) = sp(ctx).getBoolean("trimSilence", true)
+    fun silenceMs(ctx: Context) = sp(ctx).getInt("silenceMs", 500)
+    fun fbAppId(ctx: Context) = sp(ctx).getString("fbAppId", "") ?: ""
+    fun fbAppSecret(ctx: Context) = sp(ctx).getString("fbAppSecret", "") ?: ""
+    fun fbPages(ctx: Context) = sp(ctx).getString("fbPages", "[]") ?: "[]"
+    fun fbSelected(ctx: Context) = (sp(ctx).getString("fbSelected", "") ?: "").split(",").filter { it.isNotBlank() }.toSet()
 
     fun set(ctx: Context, key: String, value: String) = sp(ctx).edit().putString(key, value).apply()
     fun set(ctx: Context, key: String, value: Boolean) = sp(ctx).edit().putBoolean(key, value).apply()

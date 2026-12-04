@@ -19,6 +19,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.material3.Checkbox
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -117,9 +119,13 @@ val ThumbBg = Color(0xFFE4E1DA)
 object Draft {
     val uris = mutableStateListOf<Uri>()
     val hints = mutableStateMapOf<Int, String>()
+    val links = mutableStateMapOf<Int, String>()
+    var jump by mutableIntStateOf(0) // เพิ่มค่าเพื่อสั่งให้กลับไปหน้าเลือกคลิป (ตอนรับคลิปที่แชร์มา)
     fun clear() {
-        uris.clear(); hints.clear()
+        uris.clear(); hints.clear(); links.clear()
+        sharedDir().listFiles()?.forEach { it.delete() }
     }
+    fun sharedDir() = File(Repo.root, "shared").apply { mkdirs() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -135,6 +141,51 @@ class MainActivity : ComponentActivity() {
                     surfaceVariant = Color(0xFFECEAE5), secondaryContainer = Color(0xFFFDE3D8),
                 )
             ) { AppRoot() }
+        }
+        handleShare(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** รับคลิปที่แชร์มาจากแอปอื่น (เช่น Grok / Meta AI) โดยไม่ต้องเซฟลงแกลเลอรี */
+    @Suppress("DEPRECATION")
+    private fun handleShare(intent: Intent?) {
+        if (intent == null) return
+        val uris: List<Uri> = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.toList() ?: emptyList()
+            else -> emptyList()
+        }
+        if (uris.isEmpty()) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (intent.action == Intent.ACTION_SEND && text != null && text.contains("http")) {
+                Toast.makeText(
+                    this, "ได้รับเป็นลิงก์ ไม่ใช่ไฟล์วิดีโอ\nในแอป AI ให้เลือกแชร์ \"วิดีโอ\" แทน \"คัดลอกลิงก์\"",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
+        intent.action = null // กันรับซ้ำตอนหมุนจอ
+        lifecycleScope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                uris.mapNotNull { u ->
+                    try {
+                        val f = File(Draft.sharedDir(), "${UUID.randomUUID()}.mp4")
+                        contentResolver.openInputStream(u)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+                        Uri.fromFile(f)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+            Draft.uris.addAll(copied)
+            Draft.jump++
+            Toast.makeText(this@MainActivity, "รับคลิปมา ${copied.size} ไฟล์", Toast.LENGTH_SHORT).show()
         }
     }
 }
@@ -153,6 +204,10 @@ fun AppRoot() {
         if (Build.VERSION.SDK_INT >= 33) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
         // ถ้ามีงานค้างตอนเปิดแอป ให้ทำต่อ
         if (Repo.jobs.value.any { it.status in Status.ACTIVE }) MergeWorker.enqueue(ctx)
+    }
+
+    LaunchedEffect(Draft.jump) {
+        if (Draft.jump > 0) { tab = Tab.PICK; detailId = null; showSettings = false }
     }
 
     BackHandler(enabled = detailId != null || showSettings) {
@@ -279,7 +334,7 @@ fun PickScreen(onStarted: () -> Unit) {
                 (2..10).forEach { n ->
                     FilterChip(
                         selected = perClip == n,
-                        onClick = { perClip = n; Prefs.set(ctx, "scenes", n); Draft.hints.clear() },
+                        onClick = { perClip = n; Prefs.set(ctx, "scenes", n); Draft.hints.clear(); Draft.links.clear() },
                         label = { Text("$n") },
                         modifier = Modifier.padding(end = 6.dp),
                     )
@@ -322,7 +377,7 @@ fun PickScreen(onStarted: () -> Unit) {
                                     // ลบทั้งกลุ่ม
                                     val start = gi * perClip
                                     repeat(g.size) { Draft.uris.removeAt(start) }
-                                    Draft.hints.clear()
+                                    Draft.hints.clear(); Draft.links.clear()
                                 }) { Text("ลบ", color = Muted) }
                             }
                             Row(
@@ -356,6 +411,13 @@ fun PickScreen(onStarted: () -> Unit) {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            OutlinedTextField(
+                                value = Draft.links[gi] ?: "",
+                                onValueChange = { Draft.links[gi] = it },
+                                label = { Text("ลิงก์ Shopee (ไม่ใส่ก็ได้)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
@@ -376,6 +438,7 @@ fun PickScreen(onStarted: () -> Unit) {
                                 val n0 = Repo.nextNumber()
                                 val snapshot = Draft.uris.chunked(perClip)
                                 val hints = snapshot.indices.map { Draft.hints[it] ?: "" }
+                                val links = snapshot.indices.map { Draft.links[it] ?: "" }
                                 try {
                                     val jobs = withContext(Dispatchers.IO) {
                                         snapshot.mapIndexed { gi, g ->
@@ -392,6 +455,7 @@ fun PickScreen(onStarted: () -> Unit) {
                                                 title = hints[gi].ifBlank { "คลิป ${n0 + gi}" },
                                                 scenes = paths,
                                                 hint = hints[gi],
+                                                shopeeLink = links[gi].trim(),
                                             )
                                         }
                                     }
@@ -563,6 +627,7 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
     var regenerating by remember { mutableStateOf(false) }
     var captionText by remember(j.id, j.caption) { mutableStateOf(j.caption) }
     var tagsText by remember(j.id, j.hashtags) { mutableStateOf(j.hashtags.joinToString(" ")) }
+    var linkText by remember(j.id) { mutableStateOf(j.shopeeLink) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
@@ -641,6 +706,14 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = Info),
                 )
+                Text("ลิงก์ Shopee (ใส่ในแคปชั่น Facebook / YouTube)", fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = linkText,
+                    onValueChange = { linkText = it; Repo.update(j.id) { o -> o.copy(shopeeLink = it.trim()) } },
+                    singleLine = true,
+                    placeholder = { Text("https://s.shopee.co.th/...") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -658,6 +731,11 @@ fun DetailScreen(id: String, onDeleted: () -> Unit) {
                 modifier = Modifier.weight(1f).height(48.dp),
             ) { Text("แชร์ไป Shopee") }
         }
+        Text("TikTok: บันทึกลงเครื่องให้อัตโนมัติ ไว้อัปขึ้น Shopee ต่อ", color = Muted, fontSize = 12.sp)
+        OutlinedButton(onClick = { Share.toYouTube(ctx, j) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Text("แชร์ไป YouTube Shorts")
+        }
+        FacebookSection(j)
         TextButton(onClick = { Share.share(ctx, j) }, modifier = Modifier.fillMaxWidth()) { Text("แชร์ไปแอปอื่น") }
         TextButton(
             onClick = { Share.setPosted(ctx, j, !j.posted) },
@@ -681,6 +759,8 @@ fun SettingsScreen() {
     var noPrice by remember { mutableStateOf(Prefs.noPrice(ctx)) }
     var fixed by remember { mutableStateOf(Prefs.fixedTags(ctx)) }
     var tagCount by remember { mutableIntStateOf(Prefs.tagCount(ctx)) }
+    var trim by remember { mutableStateOf(Prefs.trimSilence(ctx)) }
+    var silenceMs by remember { mutableIntStateOf(Prefs.silenceMs(ctx)) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
@@ -736,6 +816,27 @@ fun SettingsScreen() {
         }
         WhiteCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("ตัดช่วงเงียบอัตโนมัติ", fontWeight = FontWeight.Bold)
+                        Text("ตัดตอนต้น ท้าย และรอยต่อซีนที่ไม่มีเสียง", color = Muted, fontSize = 12.sp)
+                    }
+                    Switch(trim, { trim = it; Prefs.set(ctx, "trimSilence", it) })
+                }
+                if (trim) {
+                    Text("ตัดเมื่อเงียบนานกว่า")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(300 to "0.3 วิ", 500 to "0.5 วิ", 800 to "0.8 วิ", 1200 to "1.2 วิ").forEach { (ms, label) ->
+                            FilterChip(silenceMs == ms, { silenceMs = ms; Prefs.set(ctx, "silenceMs", ms) }, { Text(label) })
+                        }
+                    }
+                    Text("ค่าน้อย = ตัดถี่ คลิปกระชับ แต่อาจกระตุกกลางประโยค", color = Muted, fontSize = 12.sp)
+                }
+            }
+        }
+        FacebookSettings()
+        WhiteCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("ตั้งค่าให้ Xiaomi ไม่ปิดแอปตอนรวมคลิป", fontWeight = FontWeight.Bold)
                 Text(
                     "1. กดปุ่มด้านล่าง → \"ประหยัดแบตเตอรี่\" → เลือก \"ไม่จำกัด\"\n" +
@@ -769,5 +870,122 @@ fun requestIgnoreBattery(ctx: Context) {
         )
     } catch (_: Exception) {
         openAppSettings(ctx)
+    }
+}
+
+// ---------- Facebook ----------
+@Composable
+fun FacebookSection(j: Job) {
+    val ctx = LocalContext.current
+    val pages = remember { Facebook.pages(ctx) }
+    WhiteCard {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("ลง Facebook Reels", fontWeight = FontWeight.Bold)
+            if (pages.isEmpty()) {
+                Text("ยังไม่ได้เชื่อมเพจ ไปที่ ตั้งค่า → Facebook", color = Muted, fontSize = 13.sp)
+                return@Column
+            }
+            val dur by produceState(0, j.output) {
+                value = withContext(Dispatchers.IO) { j.output?.let { Thumbs.durationSec(ctx, it) } ?: 0 }
+            }
+            val selected = remember { mutableStateListOf<String>().apply { addAll(Prefs.fbSelected(ctx)) } }
+            pages.forEach { p ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(p.id in selected, { on ->
+                        if (on) selected.add(p.id) else selected.remove(p.id)
+                        Prefs.set(ctx, "fbSelected", selected.joinToString(","))
+                    })
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, fontSize = 14.sp)
+                        j.fbPosts[p.id]?.let { st ->
+                            Text(st, fontSize = 12.sp, color = when {
+                                st.startsWith("✓") -> Good
+                                st.startsWith("✗") -> Accent
+                                else -> Info
+                            })
+                        }
+                    }
+                }
+            }
+            if (dur > 90) Text("คลิปยาว $dur วินาที Reels ผ่านระบบนี้รับได้ไม่เกิน 90 วินาที", color = Accent, fontSize = 12.sp)
+            if (j.shopeeLink.isBlank()) Text("ยังไม่ได้ใส่ลิงก์ Shopee (ใส่ได้ในช่องด้านบน)", color = Muted, fontSize = 12.sp)
+            Button(
+                enabled = selected.isNotEmpty() && dur in 3..90,
+                onClick = {
+                    FbWorker.enqueue(ctx, j.id, selected.toList())
+                    Toast.makeText(ctx, "เริ่มโพสต์แล้ว ปิดแอปได้เลย", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("โพสต์ Reels ไป ${selected.size} เพจ") }
+        }
+    }
+}
+
+@Composable
+fun FacebookSettings() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var appId by remember { mutableStateOf(Prefs.fbAppId(ctx)) }
+    var secret by remember { mutableStateOf(Prefs.fbAppSecret(ctx)) }
+    var token by remember { mutableStateOf("") }
+    var pages by remember { mutableStateOf(Facebook.pages(ctx)) }
+    var loading by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    WhiteCard {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Facebook (ลง Reels หลายเพจ)", fontWeight = FontWeight.Bold)
+            if (pages.isNotEmpty()) {
+                Text("เชื่อมแล้ว ${pages.size} เพจ: " + pages.joinToString(", ") { it.name }, color = Good, fontSize = 13.sp)
+            }
+            Text(
+                "ตั้งค่าครั้งเดียว:\n" +
+                    "1. เปิด developers.facebook.com → My Apps → Create App (เลือกแบบ Business / อื่นๆ)\n" +
+                    "2. ในแอปที่สร้าง ไป App settings → Basic คัดลอก App ID และ App Secret มาวางด้านล่าง\n" +
+                    "3. เปิด Graph API Explorer เลือกแอปของคุณ → เพิ่มสิทธิ์ pages_show_list, pages_read_engagement, pages_manage_posts → Generate Access Token → เลือกทุกเพจ\n" +
+                    "4. คัดลอก token มาวาง แล้วกด \"โหลดรายชื่อเพจ\"",
+                fontSize = 12.sp, color = Muted,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://developers.facebook.com/apps")))
+                }, modifier = Modifier.weight(1f)) { Text("My Apps", fontSize = 12.sp) }
+                OutlinedButton(onClick = {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://developers.facebook.com/tools/explorer/")))
+                }, modifier = Modifier.weight(1f)) { Text("Graph Explorer", fontSize = 12.sp) }
+            }
+            OutlinedTextField(
+                value = appId, onValueChange = { appId = it; Prefs.set(ctx, "fbAppId", it.trim()) },
+                label = { Text("App ID") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = secret, onValueChange = { secret = it; Prefs.set(ctx, "fbAppSecret", it.trim()) },
+                label = { Text("App Secret") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = token, onValueChange = { token = it },
+                label = { Text("User Access Token") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                enabled = !loading && token.isNotBlank(),
+                onClick = {
+                    loading = true; msg = null
+                    scope.launch {
+                        try {
+                            pages = Facebook.loadPages(ctx, token)
+                            msg = "โหลดได้ ${pages.size} เพจ"
+                            token = ""
+                        } catch (e: Exception) {
+                            msg = e.message
+                        } finally {
+                            loading = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White) else Text("โหลดรายชื่อเพจ") }
+            msg?.let { Text(it, fontSize = 12.sp, color = if (it.startsWith("โหลดได้")) Good else Accent) }
+        }
     }
 }

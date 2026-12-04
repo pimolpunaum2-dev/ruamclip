@@ -46,7 +46,8 @@ class MergeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             try {
                 Repo.update(job.id) { it.copy(status = Status.MERGING, progress = 0f, error = null) }
                 val out = File(Repo.outDir(), "${job.id}.mp4")
-                Merger.merge(ctx, job.scenes, out) { p -> Repo.update(job.id) { it.copy(progress = p) } }
+                val trimMs = if (Prefs.trimSilence(ctx)) Prefs.silenceMs(ctx).toLong() else 0L
+                Merger.merge(ctx, job.scenes, out, trimMs) { p -> Repo.update(job.id) { it.copy(progress = p) } }
                 Repo.update(job.id) { it.copy(status = Status.CAPTIONING, output = out.absolutePath, progress = 1f) }
                 job.scenes.forEach { File(it).delete() } // ลบไฟล์ซีนต้นฉบับที่ก๊อปมา ประหยัดพื้นที่
 
@@ -93,6 +94,8 @@ object Notif {
     private const val CH_PROGRESS = "progress"
     private const val CH_DONE = "done"
     const val PROGRESS_ID = 1
+    const val FB_ID = 3
+    private const val MSG_ID = 4
     private const val DONE_ID = 2
 
     fun ensureChannels(ctx: Context) {
@@ -121,6 +124,24 @@ object Notif {
             .setProgress(0, 0, true)
             .setContentIntent(openApp(ctx))
             .build()
+
+    fun message(ctx: Context, title: String, text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        val n = NotificationCompat.Builder(ctx, CH_DONE)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(openApp(ctx))
+            .build()
+        try {
+            NotificationManagerCompat.from(ctx).notify(MSG_ID, n)
+        } catch (_: SecurityException) {
+        }
+    }
 
     fun finished(ctx: Context, done: Int, failed: Int) {
         if (Build.VERSION.SDK_INT >= 33 &&
