@@ -12,8 +12,8 @@ android {
         applicationId = "com.ruamclip.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     // กุญแจเซ็นแอปแบบคงที่ เพื่อให้อัปเดตทับเวอร์ชันเก่าได้โดยข้อมูลไม่หาย

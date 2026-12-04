@@ -154,15 +154,20 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun handleShare(intent: Intent?) {
         if (intent == null) return
-        val uris: List<Uri> = when (intent.action) {
-            Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
-            Intent.ACTION_SEND_MULTIPLE ->
-                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.toList() ?: emptyList()
-            else -> emptyList()
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        // บางแอปส่งไฟล์มาใน EXTRA_STREAM บางแอปส่งใน clipData จึงอ่านทุกที่
+        val found = LinkedHashSet<Uri>()
+        (intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)?.let { found += it }
+        try {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { found += it }
+        } catch (_: Exception) {
         }
+        intent.clipData?.let { cd -> for (i in 0 until cd.itemCount) cd.getItemAt(i).uri?.let { found += it } }
+        intent.data?.let { found += it }
+        val uris = found.toList()
         if (uris.isEmpty()) {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (intent.action == Intent.ACTION_SEND && text != null && text.contains("http")) {
+            if (text != null && text.contains("http")) {
                 Toast.makeText(
                     this, "ได้รับเป็นลิงก์ ไม่ใช่ไฟล์วิดีโอ\nในแอป AI ให้เลือกแชร์ \"วิดีโอ\" แทน \"คัดลอกลิงก์\"",
                     Toast.LENGTH_LONG
